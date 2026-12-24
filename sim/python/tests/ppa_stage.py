@@ -27,7 +27,8 @@ the sizing rule, nothing else (ppa-matrix-18, Measurement Conditions).
     the same target or ``not-comparable`` and the reason (``rows.json``,
     ``rows.csv`` next to the evidence).
 
-OpenLane and OpenSTA run inside the OpenLane Nix shell (``--openlane-dir``).
+OpenLane and OpenSTA run inside the OpenLane Nix shell (``--openlane-dir``) or,
+with ``--docker``, inside the official OpenLane image.
 Standard library only.
 """
 
@@ -60,6 +61,7 @@ BUILD = ROOT / ".build" / "ppa"
 VCD_CROSS_CHECK_MAX_BYTES = 300_000_000
 POWER_SCRIPT = ROOT / "openlane" / "scripts" / "annotated_power.tcl"
 NIX_BIN = "/nix/var/nix/profiles/default/bin"
+DOCKER_IMAGE = "ghcr.io/efabless/openlane2:2.3.10"
 EVIDENCE_FILE = "evidence_manifest.json"
 SAIF_FILE = "activity.saif.gz"
 STATUSES = ("passed", "failed", "unrun")
@@ -213,12 +215,22 @@ def die_floor(bbox: list[float], floor: list[float]) -> list[float] | None:
 # OpenLane --------------------------------------------------------------------
 
 
-def _nix_shell(openlane_dir: Path, command: str, log: Path) -> int:
-    """Run ``command`` in the OpenLane Nix shell, output to ``log``; return its exit code."""
+def _openlane_shell(openlane_dir: Path | None, command: str, log: Path) -> int:
+    """Run ``command`` in the Nix shell of ``openlane_dir``, or in ``DOCKER_IMAGE`` when it is None.
+
+    Output goes to ``log``; return the exit code. The container mounts the
+    repository and the PDK at their host paths, which the run's files record.
+    """
     env = {**os.environ, "PATH": f"{NIX_BIN}:{os.environ.get('PATH', '')}"}
+    argv = ["nix-shell", "--pure", "shell.nix", "--run", command]
+    if openlane_dir is None:
+        pdk_root = Path.home() / ".volare"
+        argv = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+                "-e", f"PDK_ROOT={pdk_root}", "-v", f"{pdk_root}:{pdk_root}", "-v", f"{ROOT}:{ROOT}", "-w", str(ROOT),
+                DOCKER_IMAGE, "bash", "-c", command]
     with open(log, "w", encoding="utf-8") as stream:
-        return subprocess.run(["nix-shell", "--pure", "shell.nix", "--run", command], cwd=openlane_dir,
-                              env=env, stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
+        return subprocess.run(argv, cwd=openlane_dir, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                              check=False).returncode
 
 
 def openlane_arguments(table: dict, spec: dict, run_dir: Path, values: list[str], to: str | None = None) -> list[str]:
@@ -278,7 +290,7 @@ def resource_use(run_dir: Path) -> dict:
     return {"peak_rss_mib": round(peak / 2 ** 20, 1), "peak_rss_step": step, "summed_step_runtime_s": round(runtime, 1)}
 
 
-def run(table: dict, spec: dict, openlane_dir: Path, antenna_trial: bool = False) -> Path:
+def run(table: dict, spec: dict, openlane_dir: Path | None, antenna_trial: bool = False) -> Path:
     """Floorplan pre-pass for the die floor, then the full Classic flow; write ``run.json``.
 
     With ``antenna_trial`` both passes add the table's ``antenna_trial.overrides``
@@ -294,7 +306,7 @@ def run(table: dict, spec: dict, openlane_dir: Path, antenna_trial: bool = False
     pre_values = overrides(spec, trial=trial)
     pre_command = shlex.join(openlane_arguments(table, spec, floorplan, pre_values, to="OpenROAD.Floorplan"))
     clock = time.monotonic()
-    if _nix_shell(openlane_dir, pre_command, base / "floorplan.stdout") != 0:
+    if _openlane_shell(openlane_dir, pre_command, base / "floorplan.stdout") != 0:
         raise RuntimeError(f"floorplan pre-pass failed, see {base / 'floorplan.stdout'}")
     step = _step_dir(floorplan, "openroad-floorplan")
     metrics = json.loads((step / "state_out.json").read_text(encoding="utf-8"))["metrics"]
@@ -306,7 +318,7 @@ def run(table: dict, spec: dict, openlane_dir: Path, antenna_trial: bool = False
     run_dir.mkdir()
     command = shlex.join(openlane_arguments(table, spec, run_dir, values))
     started, clock = _now(), time.monotonic()
-    exit_code = _nix_shell(openlane_dir, command, base / "openlane.stdout")
+    exit_code = _openlane_shell(openlane_dir, command, base / "openlane.stdout")
     record = {
         "row": spec["row"],
         "target": spec["target"],
@@ -331,6 +343,8 @@ def run(table: dict, spec: dict, openlane_dir: Path, antenna_trial: bool = False
         "machine": {"cpus": os.cpu_count(), "memory_gib": _machine_memory_gib()},
         "resources": resource_use(run_dir),
     }
+    if openlane_dir is None:
+        record["openlane_image"] = DOCKER_IMAGE
     _write_json(base / "run.json", record)
     return base / "run.json"
 
@@ -534,7 +548,7 @@ def _display_path(item: str) -> str:
 
 
 def annotated_power(table: dict, resolved: dict, state: dict, base: Path, saif: Path, window_vcd: Path | None,
-                    openlane_dir: Path) -> dict:
+                    openlane_dir: Path | None) -> dict:
     """OpenSTA power at the power corner: unannotated, with the SAIF and, when given, with the window VCD (cross-check)."""
     corner = table["signoff"]["power_corner"]
     top = resolved["DESIGN_NAME"]
@@ -569,7 +583,7 @@ def annotated_power(table: dict, resolved: dict, state: dict, base: Path, saif: 
     (out / "run.tcl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     command = f"sta -version > {shlex.quote(str(out / 'sta_version.txt'))} && " \
               f"sta -no_splash -exit {shlex.quote(str(out / 'run.tcl'))}"
-    exit_code = _nix_shell(openlane_dir, command, out / "sta.log")
+    exit_code = _openlane_shell(openlane_dir, command, out / "sta.log")
     if exit_code != 0:
         raise RuntimeError(f"OpenSTA failed, see {out / 'sta.log'}")
     directions = dict(line.split() for line in (out / "pins.txt").read_text(encoding="utf-8").splitlines())
@@ -666,8 +680,8 @@ def _dut_sources(resolved: dict) -> dict[str, str]:
     return {_repo_path(Path(path)): _file_sha256(Path(path)) for path in resolved["VERILOG_FILES"]}
 
 
-def collect(table: dict, spec: dict, openlane_dir: Path, keep_vcd: bool = False, antenna_trial: bool = False,
-            skip_activity: str | None = None) -> Path:
+def collect(table: dict, spec: dict, openlane_dir: Path | None, keep_vcd: bool = False,
+            antenna_trial: bool = False, skip_activity: str | None = None) -> Path:
     """Gate-level activity, annotated power and the committed evidence of one executed target run.
 
     ``antenna_trial`` collects a run of the antenna trial into the trial's
@@ -712,6 +726,8 @@ def collect(table: dict, spec: dict, openlane_dir: Path, keep_vcd: bool = False,
         "compressed_reports": sorted(name for name in copied if Path(name).name in COMPRESSED_REPORTS),
         "metrics_source": state["source"] if state is not None else None,
     }
+    if "openlane_image" in record:
+        evidence["openlane_image"] = record["openlane_image"]
     if antenna_trial:
         evidence["evidence_for"] += " with the antenna trial (docs/ppa/antenna-diodes-comparison.md)"
         evidence["antenna_trial"] = dict(table["antenna_trial"]["overrides"])
@@ -1024,7 +1040,11 @@ def main() -> None:
     parser.add_argument("--target", choices=("SLOW", "FAST"))
     parser.add_argument("--reason", help="why an unrun target run was not executed")
     parser.add_argument("--lane", default="time")
-    parser.add_argument("--openlane-dir", type=Path, default=Path.home() / "openlane2")
+    environment = parser.add_mutually_exclusive_group()
+    environment.add_argument("--openlane-dir", type=Path, default=Path.home() / "openlane2",
+                             help="OpenLane checkout whose Nix shell runs the tools (default: ~/openlane2)")
+    environment.add_argument("--docker", dest="openlane_dir", action="store_const", const=None,
+                             help=f"run the tools in {DOCKER_IMAGE} instead of the Nix shell")
     parser.add_argument("--antenna-trial", action="store_true",
                         help="run, collect or tabulate with the table's antenna_trial overrides (heuristic diodes, "
                         "more GRT repair); its evidence goes under antenna_trial.evidence_dir")

@@ -85,6 +85,31 @@ and zero TNS at a 10 ns clock. The STA step directory was
 `54-openroad-stapostpnr` with the expected `summary.rpt`, per-corner reports,
 and `power.rpt`.
 
+## Alternative: Docker
+
+Added: 2026-12-23. The official image runs the same OpenLane 2.3.10 without
+Nix. It is a 1.6 GB download (7.4 GB on disk) and still needs the PDK of the
+table above in `~/.volare`. From the repository root:
+
+```bash
+openlane() {
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e PDK_ROOT="$HOME/.volare" -v "$HOME/.volare:$HOME/.volare" \
+    -v "$PWD:$PWD" -w "$PWD" \
+    ghcr.io/efabless/openlane2:2.3.10 openlane "$@"
+}
+openlane --smoke-test
+openlane --pdk sky130A --scl sky130_fd_sc_hd --flow Classic openlane/time_serial/config.json
+```
+
+Observed on 2026-12-23: the smoke test passed, and `T-serial` SLOW matched
+the committed Nix run (`sim/python/artifacts/t41-time-ppa/T-serial/slow`) in
+289 of 290 final metrics, including area, timing, power, DRC and LVS. The
+exception is the average VGND IR drop (9.97 uV against 9.92 uV).
+
+`ppa_stage.py run` and `collect` use this image with `--docker`; the default
+is the Nix shell. Evidence of a Docker run records it as `openlane_image`.
+
 ## Small-Design PDN Lesson
 
 The first minimal attempt failed at `OpenROAD.GeneratePDN` with:

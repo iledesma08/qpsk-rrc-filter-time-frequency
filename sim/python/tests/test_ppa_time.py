@@ -623,6 +623,45 @@ def test_each_optimized_row_compares_only_with_the_serial_at_its_own_target():
             assert entry["throughput_delta"] is None and entry["comparison_reason"]
 
 
+def shell_call(monkeypatch, tmp_path, openlane_dir):
+    """The process ``ppa_stage`` starts for one OpenLane shell command."""
+    calls = []
+    monkeypatch.setattr(ppa.subprocess, "run", lambda argv, **options: calls.append((argv, options)) or
+                        subprocess.CompletedProcess(argv, 3))
+    assert ppa._openlane_shell(openlane_dir, "sta -version > out.txt && true", tmp_path / "log") == 3
+    return calls[0]
+
+
+def test_openlane_commands_run_in_the_nix_shell_of_the_checkout(monkeypatch, tmp_path):
+    argv, options = shell_call(monkeypatch, tmp_path, tmp_path)
+    assert argv == ["nix-shell", "--pure", "shell.nix", "--run", "sta -version > out.txt && true"]
+    assert options["cwd"] == tmp_path
+    assert options["env"]["PATH"].startswith(ppa.NIX_BIN)
+
+
+def test_openlane_commands_run_in_the_docker_image_without_a_checkout(monkeypatch, tmp_path):
+    argv, _ = shell_call(monkeypatch, tmp_path, None)
+    pdk_root = Path.home() / ".volare"
+    assert argv[:3] == ["docker", "run", "--rm"]
+    assert argv[-4:] == [ppa.DOCKER_IMAGE, "bash", "-c", "sta -version > out.txt && true"]
+    # Same absolute paths inside and outside: run.json, resolved.json and run.tcl hold host paths.
+    assert f"{ROOT}:{ROOT}" in argv and f"{pdk_root}:{pdk_root}" in argv
+    assert f"PDK_ROOT={pdk_root}" in argv
+
+
+@pytest.mark.parametrize("options, expected", [
+    ([], Path.home() / "openlane2"),
+    (["--openlane-dir", "/elsewhere"], Path("/elsewhere")),
+    (["--docker"], None),
+])
+def test_docker_is_opt_in(monkeypatch, options, expected):
+    seen = []
+    monkeypatch.setattr(ppa, "run", lambda table, spec, openlane_dir, antenna_trial: seen.append(openlane_dir))
+    monkeypatch.setattr(sys, "argv", ["ppa_stage.py", "run", "--row", "T-serial", "--target", "SLOW", *options])
+    ppa.main()
+    assert seen == [expected]
+
+
 def test_the_antenna_trial_is_opt_in_and_sizes_both_passes():
     spec = ppa.target_run(TABLE, "T-serial", "SLOW")
     trial = TABLE["antenna_trial"]["overrides"]
