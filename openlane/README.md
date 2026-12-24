@@ -32,7 +32,9 @@ The frequency lane (T43, #54) reuses the pipeline with its three rows, which are
 ## Running
 
 Needs the OpenLane 2.3.10 checkout of `docs/contracts/openlane-env-19.md`
-(`~/openlane2`, Nix, volare PDK) and Icarus. From the repository root:
+(`~/openlane2`, Nix, volare PDK) and Icarus. With `--docker`, `run` and
+`collect` use the official Docker image instead of the checkout and Nix. From
+the repository root:
 
 ```bash
 python3 sim/python/tests/ppa_stage.py run --row T-S8P1 --target FAST     # flow, in .build/ppa/T-S8P1/fast
@@ -49,7 +51,8 @@ python -m pytest sim/python/tests/test_ppa_time.py -v
   `--keep-vcd` keeps the gate-level VCD after the SAIF is written.
 - **Running a config directly** (`openlane ... openlane/time_opt/config.json`)
   runs its main target. For `time_opt` without `SYNTH_PARAMETERS` that
-  elaborates the RTL default, `S=8`.
+  elaborates the RTL default, `S=8`. This also works without Nix: see
+  "Alternative: Docker" in `docs/contracts/openlane-env-19.md`.
 
 ## How a target run works
 

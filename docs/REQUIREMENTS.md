@@ -65,7 +65,8 @@
   part of CI or DoD.
 - **Nix** — reproducible OpenLane environment via
   `nix-shell --pure ~/openlane2/shell.nix`. Keeps EDA tools isolated from the
-  Python venv.
+  Python venv. The official Docker image is an alternative
+  (`docs/contracts/openlane-env-19.md`, Alternative: Docker).
 - **OpenLane 2 (Classic)** — RTL-to-GDS flow producing the PPA numbers:
   `openlane --pdk sky130A --scl sky130_fd_sc_hd --flow Classic
   openlane/<variant>/config.json`, one run per RTL variant.

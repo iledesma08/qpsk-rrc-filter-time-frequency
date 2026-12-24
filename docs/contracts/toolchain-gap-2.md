@@ -96,6 +96,8 @@ nix-shell --pure ~/openlane2/shell.nix
 openlane --log-level ERROR --condensed --show-progress-bar --smoke-test
 ```
 
+To run without Nix, use the official Docker image: see "Alternative: Docker" in [openlane-env-19.md](openlane-env-19.md).
+
 The smoke test also downloads the Sky130 PDK. Do not install OpenLane tools into `.venv`. Sources: [OpenLane installation overview](https://openlane2.readthedocs.io/en/stable/getting_started/installation_overview.html) and [Nix/newcomer setup](https://openlane2.readthedocs.io/en/stable/getting_started/newcomers/index.html).
 
 ### One run per RTL variant and target
